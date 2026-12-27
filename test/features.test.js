@@ -67,6 +67,7 @@ test('a mod deleted from the game folder by hand is detected and shown as disabl
   // The user deletes the mod's files themselves.
   fs.rmSync(path.join(game, 'archive/pc/mod/gone.archive'));
   fs.rmSync(path.join(game, 'engine/config/platform/pc/user.ini'));
+  assert.deepStrictEqual(mgr.verifyDeployment(), [], 'the first look waits: the game may be being uninstalled');
   const removed = mgr.verifyDeployment();
   assert.deepStrictEqual(removed, ['Gone']);
   assert.strictEqual(mgr.data.mods[id].enabled, false);

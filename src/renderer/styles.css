@@ -875,6 +875,10 @@ fieldset.plain legend { padding: 0; }
 .banner-warn .i { color: var(--warn); }
 .banner-info { background: var(--info-soft); border: 1px solid var(--info-line); color: var(--text-2); }
 .banner-info .i { color: var(--info); }
+.mods-reset { flex-wrap: wrap; }
+.mods-reset > span:not(.mods-reset-acts) { flex: 1 1 18rem; }
+.mods-reset > .mods-reset-acts { flex: none; display: flex; gap: var(--sp-2); }
+.mods-reset .btn-primary .i { color: inherit; }
 
 /* ================================================================== game log */
 .stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--sp-3); margin-bottom: var(--sp-4); }

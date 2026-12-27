@@ -14,6 +14,7 @@ const { Downloader } = require('./downloader');
 const { Installer, isSafeRel } = require('./installer');
 const { Deployer } = require('./deployer');
 const { isGameDir, gameWindowsFolders } = require('./gameFinder');
+const { GameReset } = require('./gameReset');
 const { caseResolver } = require('./fileCase');
 const { sanitizeName, describeType } = require('./layout');
 const placement = require('./placement');
@@ -238,6 +239,15 @@ class ModManager extends EventEmitter {
       this.readmeTimer = setTimeout(() => { try { this.writeSavesReadme(); } catch (err) { this.log.warn('Could not write README.txt beside your save backups', err.message); } }, 2000);
       this.readmeTimer.unref?.();
     });
+    // Mods to offer back after the game was installed again ({ ids, from, newGame }), found by verifyDeployment.
+    this.reset = new GameReset(this.deployer, {
+      stagedFile: entry => {
+        const f = this.data.mods[entry.owner]?.files.find(x => x.toLowerCase() === entry.dest.toLowerCase());
+        return f ? path.join(settings.stagingDir, entry.owner, f) : '';
+      },
+      onNewGame: () => { if (settings.get('redmodDeployed')) settings.update({ redmodDeployed: '' }); },
+    });
+    this.gameReset = null;
     this.chain = Promise.resolve();
 
     this.downloader.on('update', job => this.emit('job', job));
@@ -329,6 +339,7 @@ class ModManager extends EventEmitter {
       jobs: this.downloader.list(),
       conflicts,
       game: { path: game, valid: isGameDir(game) },
+      gameReset: this.gameReset,
       rate: this.nexus.rate,
       pendingFomod: [...this.pendingFomod.keys()],
       updates: this.data.updates || {},
@@ -1440,44 +1451,68 @@ class ModManager extends EventEmitter {
 
   /**
    * Check every enabled mod's files in the game folder. A mod whose files were all deleted by hand
-   * is marked disabled (its originals restored, if we had backed any up); a mod with some files
+   * (seen on two checks in a row: the first may land while the game is being uninstalled) is marked disabled (its originals restored, if we had backed any up); a mod with some files
    * missing or replaced gets a `health` note so the UI can offer a repair.
+   * Gone because the game was installed again: they stay on, to be offered back (gameReset).
    * Returns the names of mods that were switched off.
    */
   verifyDeployment() {
+    const before = this.gameDir();
+    const reset = this.reset.look(this.settings.get('gamePath'));
+    let changed = JSON.stringify(reset) !== JSON.stringify(this.gameReset);
+    if (changed && reset) this.log.warn(`${plural(reset.ids.length, 'enabled mod')} ${reset.ids.length === 1 ? 'is' : 'are'} not in the game folder any more${reset.from ? `: they were in ${reset.from}, which is not there now` : reset.newGame ? ': the game was installed again or updated' : ''}. The Mods page offers to put ${reset.ids.length === 1 ? 'it' : 'them'} back.`);
+    this.gameReset = reset;
     const game = this.gameDir();
-    if (!isGameDir(game)) return [];
+    if (game !== before) {
+      this.log.info(`The game folder moved from ${before} to ${game}; your mods moved with it.`);
+      changed = true;
+    }
+    if (!isGameDir(game)) {
+      this.goneBefore = '';
+      if (changed) this.emit('changed');
+      return [];
+    }
     const removed = [];
-    let changed = false;
+    const goneMods = [];
     for (const m of Object.values(this.data.mods)) {
       if (!m.enabled) { if (m.health) { delete m.health; changed = true; } continue; }
       let owned = 0;
       let missing = 0;
+      let unplaced = 0; // could not be put in the game at all
       let replaced = 0;
       const gone = [];
       for (const f of m.files) {
         const key = f.toLowerCase();
         const entry = this.deployer.deployed[key];
-        if (!entry || entry.owner !== m.id) continue;
+        if (!entry) unplaced++;
+        if (entry?.owner !== m.id) continue;
         owned++;
         const st = this.deployer.fileState(game, entry);
         if (st === 'missing') { missing++; gone.push(key); } else if (st === 'changed') replaced++;
       }
+      if (reset?.ids.includes(m.id)) continue;
       if (owned && missing === owned) {
-        this.deployer.forget(game, gone);
-        m.enabled = false;
-        delete m.health;
-        removed.push(m.name);
-        changed = true;
-        this.log.warn(`${m.name} was removed from the game folder outside this app; it is now shown as disabled. Enable it to put it back.`);
+        goneMods.push([m, gone]);
         continue;
       }
+      missing += unplaced;
       const health = missing || replaced ? { missing, replaced } : null;
       if (JSON.stringify(health) !== JSON.stringify(m.health || null)) {
         if (health) m.health = health; else delete m.health;
         changed = true;
         if (health) this.log.warn(`${m.name}: ${missing ? `${plural(missing, 'file')} missing` : ''}${missing && replaced ? ', ' : ''}${replaced ? `${plural(replaced, 'file')} replaced by another tool` : ''}. Use Repair to put them back.`);
       }
+    }
+    const goneNow = goneMods.map(([m]) => m.id).join('|');
+    const sure = goneNow === this.goneBefore;
+    this.goneBefore = goneNow;
+    for (const [m, gone] of sure ? goneMods : []) {
+      this.deployer.forget(game, gone);
+      m.enabled = false;
+      delete m.health;
+      removed.push(m.name);
+      changed = true;
+      this.log.warn(`${m.name} was removed from the game folder outside this app; it is now shown as disabled. Enable it to put it back.`);
     }
     if (changed) {
       this.syncActiveProfile();
@@ -3690,7 +3725,7 @@ class ModManager extends EventEmitter {
   /**
    * Settings name another game folder than the one this app placed mods in: take this app's files
    * out of the old folder first (its originals put back), or, when the old folder is gone (moved,
-   * renamed, a drive not connected), forget that record, so mods can go into the new one.
+   * a drive not connected), keep on record only what is in the new one too, so mods can go into it.
    */
   followGameFolder() {
     const was = this.deployer.store.data.gameDir;
@@ -3701,15 +3736,13 @@ class ModManager extends EventEmitter {
       if (res.errors.length) throw new Error(`Could not take this app's mods out of the previous game folder, ${was} (is the game running?). Close the game and try again.`);
       this.log.info(`The game folder changed: this app's mods were taken out of ${was} (${res.removed} files${res.restored ? `, ${res.restored} originals put back` : ''})`);
     } else {
-      this.deployer.store.data.deployed = {};
-      this.deployer.store.data.createdDirs = [];
-      this.deployer.store.data.gameDir = '';
-      this.deployer.store.save();
-      this.log.warn(`The game folder this app placed mods in (${was}) is no longer there. Its record is cleared and mods go into ${now} now. Originals it had backed up stay in ${this.deployer.backupDir}.`);
+      const kept = this.reset.carryOver(now);
+      this.log.warn(`The game folder this app placed mods in (${was}) is no longer there. Mods go into ${now} now${kept ? `, where ${kept} of their files already are` : ''}. Originals it had backed up stay in ${this.deployer.backupDir}.`);
     }
   }
 
   deploy() {
+    this.reset.look(this.settings.get('gamePath')); // a moved folder is followed, a new game's own files are its originals
     this.followGameFolder();
     const game = this.gameDir();
     const enabled = Object.values(this.data.mods).filter(m => m.enabled).sort((a, b) => a.priority - b.priority);
@@ -3725,6 +3758,8 @@ class ModManager extends EventEmitter {
     const res = this.deployer.sync(game, enabled.map(m => ({
       id: m.id, stagingDir: path.join(this.settings.stagingDir, m.id), files: placed(m),
     })), this.settings.get('deployMethod'));
+    this.reset.remember();
+    this.gameReset = null;
     if (this.data.loadOrder?.length) {
       try { this.data.loadOrder = loadOrder.keepAbsent(this.data.loadOrder, loadOrder.writeOrder(game, this.data.loadOrder)); } catch (err) { this.log.warn('Could not update the archive load order', err.message); }
     }

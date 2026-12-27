@@ -1231,6 +1231,7 @@ function renderMods() {
   $('#mods-import').hidden = all.length === 0;
   $('#mods-purge').hidden = all.length === 0;
   $('#mods-running').hidden = !state.gameRunning;
+  paintGameReset();
   // The sidebar counts everything that loads: this app's mods and Vortex's.
   const allOn = all.filter(m => m.enabled).length;
   const nav = $('#nav-mods-count');
@@ -1467,6 +1468,34 @@ $('#mods-import').addEventListener('click', importArchives);
 $('#mods-new-cat').addEventListener('click', newSection);
 $('#mods-bulk-cat').addEventListener('click', ev => sectionMenu(ev.currentTarget, [...state.modSel]));
 $('#mods-empty-import').addEventListener('click', importArchives);
+/** The notice after the game was installed again: the mods that were on, to put back or switch off. */
+function paintGameReset() {
+  const r = state.snap.gameReset;
+  $('#mods-reset').hidden = !r;
+  if (!r) return;
+  const one = r.ids.length === 1;
+  const profile = state.snap.profiles?.list?.find(p => p.id === state.snap.profiles.active)?.name;
+  $('#mods-reset-title').textContent = r.from ? 'Your mods were in a game folder that is not there now.' : r.newGame ? 'The game was installed again or updated.' : 'Your mods are not in the game folder any more.';
+  $('#mods-reset-text').title = r.from ? `They were in ${r.from}` : '';
+  $('#mods-reset-text').textContent = `Restore puts ${one ? 'the mod' : `the ${r.ids.length} mods`} you had on${profile ? ` in “${profile}”` : ''} ${r.from ? 'into the game folder set now' : 'back'}, as ${one ? 'it was' : 'they were'}.`;
+}
+$('#mods-reset-restore').addEventListener('click', async ev => {
+  const btn = ev.currentTarget;
+  const n = state.snap.gameReset?.ids.length || 0;
+  btn.disabled = true;
+  try {
+    const res = await run(api.redeploy());
+    if (!res) return;
+    if (res.errors.length) toast(`${plural(res.errors.length, 'file')} could not be put back: see Activity`, 'error');
+    else toast(`${plural(n, 'mod')} back in the game`, 'success');
+  } finally { btn.disabled = false; }
+});
+$('#mods-reset-off').addEventListener('click', async () => {
+  const ids = state.snap.gameReset?.ids || [];
+  if (ids.length && await confirmBox('Turn these mods off?', `${plural(ids.length, 'mod')} will be switched off in the current profile. They stay installed here, so you can turn them on again.`, 'Turn off')) {
+    await run(api.disable(ids), `Turned off ${plural(ids.length, 'mod')}`);
+  }
+});
 $('#mods-redeploy').addEventListener('click', () => run(api.redeploy(), 'Deployment checked'));
 $('#mods-update-all').addEventListener('click', () => {
   const ids = groupedMods().map(rowUpdateId).filter(Boolean);

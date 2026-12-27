@@ -406,7 +406,7 @@ function linuxLaunchOptions(current, { modded = true, dlls = [], tz = '' } = {})
 }
 
 module.exports = {
-  findCyberpunk, findInstalls, storeOf, isGameDir, STEAM_APP_ID, GOG_GAME_ID, STORE_LABEL, parseLaunchOptions, steamLaunchOptions, missingLaunchOptions,
+  findCyberpunk, findInstalls, storeOf, isGameDir, GAME_EXE, STEAM_APP_ID, GOG_GAME_ID, STORE_LABEL, parseLaunchOptions, steamLaunchOptions, missingLaunchOptions,
   installingNow, gameWindowsFolders, linuxSteamRoots, linuxSteamLibraries, linuxSteamGames, parseLibraryFolders,
   parseDllOverrides, linuxLaunchOptions, setsTimezone,
 };
