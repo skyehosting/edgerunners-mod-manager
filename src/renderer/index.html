@@ -254,6 +254,7 @@
             <button class="btn" data-act="prioritize" id="mods-bulk-win" title="Selected mods win every file conflict (moves them to the top priority)"><svg class="i"><use href="#i-flag"/></svg><span>Win conflicts</span></button>
             <button class="btn" id="mods-bulk-cat" hidden title="Put the selected mods in one of your categories"><svg class="i"><use href="#i-layers"/></svg><span>Move to…</span></button>
             <button class="btn" data-act="reinstall" title="Reinstall"><svg class="i"><use href="#i-rotate"/></svg><span>Reinstall</span></button>
+            <button class="btn" data-act="free" title="Free up space: remove the download, or put the mod away for later"><svg class="i"><use href="#i-inbox"/></svg><span>Free up space</span></button>
             <button class="btn" data-act="uninstall" title="Uninstall (keeps the downloaded archive)"><svg class="i"><use href="#i-minus-circle"/></svg><span>Uninstall</span></button>
             <button class="btn btn-danger" data-act="delete" title="Uninstall and delete the downloaded archive"><svg class="i"><use href="#i-trash"/></svg><span>Delete</span></button>
             <button class="btn btn-icon" id="mods-sel-clear" title="Clear selection" aria-label="Clear selection"><svg class="i"><use href="#i-x"/></svg></button>
@@ -439,10 +440,56 @@
       <section class="page" id="page-downloads" aria-labelledby="h-dl">
         <header class="page-head">
           <div class="page-title">
-            <h1 id="h-dl">Downloads</h1>
+            <div class="title-row">
+              <h1 id="h-dl">Downloads</h1>
+              <!-- The downloads, or what the mods take on this PC (storagepage.js). -->
+              <div class="seg mods-mode" id="dl-mode" role="group" aria-label="Show">
+                <button class="seg-btn active" data-mode="downloads" aria-pressed="true">Downloads</button>
+                <button class="seg-btn" data-mode="storage" aria-pressed="false">Storage</button>
+              </div>
+            </div>
             <p class="page-sub" id="dl-sub">Paste a Nexus Mods link and choose its files</p>
           </div>
         </header>
+
+        <div class="st" id="storage-view" hidden>
+          <div class="st-sum">
+            <div class="st-sum-head"><h2 id="st-total">Reading…</h2><span class="muted" id="st-free"></span>
+              <span class="st-sum-acts">
+                <button class="btn btn-sm" id="st-open" title="Bring in the profiles and mods of a setup file"><svg class="i"><use href="#i-import"/></svg><span>Open setup file…</span></button>
+                <button class="btn btn-sm" id="st-save" title="Save your profiles and mods (versions, ids, on or off) as a .json file"><svg class="i"><use href="#i-save"/></svg><span>Save setup file…</span></button>
+              </span>
+            </div>
+            <div class="st-bar" aria-hidden="true"><div id="st-bar-dl"></div><div id="st-bar-in"></div></div>
+            <div class="st-key"><span class="is-dl" id="st-dl"></span><span class="is-in" id="st-in"></span></div>
+          </div>
+          <div class="toolbar" id="st-toolbar">
+            <label class="search"><svg class="i"><use href="#i-search"/></svg><input id="st-search" placeholder="Search mods" type="search" aria-label="Search mods"></label>
+            <div class="seg" id="st-tabs" role="group" aria-label="Show">
+              <button class="seg-btn active" data-t="here" aria-pressed="true">On this PC <span class="seg-count seg-count-neutral" id="st-n-here"></span></button>
+              <button class="seg-btn" data-t="away" aria-pressed="false">Put away <span class="seg-count seg-count-neutral" id="st-n-away"></span></button>
+            </div>
+            <button class="btn btn-primary push" id="st-all-back" hidden><svg class="i"><use href="#i-rotate"/></svg><span>Get all back</span></button>
+            <div class="selbar" id="st-bulk" hidden>
+              <span class="sel-count" id="st-sel-count">0 selected</span>
+              <button class="btn btn-primary" id="st-bulk-free" title="Free up space: remove the downloads, or put the mods away for later"><svg class="i"><use href="#i-inbox"/></svg><span>Free up space…</span></button>
+              <button class="btn btn-primary" id="st-bulk-back" hidden title="Get the selected mods back as they were"><svg class="i"><use href="#i-rotate"/></svg><span>Get back</span></button>
+              <button class="btn btn-danger" id="st-bulk-forget" hidden title="Delete what is remembered about them"><svg class="i"><use href="#i-trash"/></svg><span>Forget</span></button>
+              <button class="btn btn-icon" id="st-sel-clear" title="Clear selection" aria-label="Clear selection"><svg class="i"><use href="#i-x"/></svg></button>
+            </div>
+          </div>
+          <div class="table-card" id="st-card">
+            <table class="grid" id="st-table" aria-label="Space used by mods">
+              <colgroup><col class="w-check"><col><col class="w-size"><col class="w-back"></colgroup>
+              <thead><tr><th><input type="checkbox" id="st-all" aria-label="Select all"></th><th>Mod</th><th class="num" id="st-h-a">Download</th><th class="num" id="st-h-b">Installed</th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <div class="empty" id="st-empty" hidden>
+              <span class="empty-icon"><svg class="i"><use href="#i-inbox"/></svg></span>
+              <p class="empty-title" id="st-empty-title"></p><p class="empty-text" id="st-empty-text"></p>
+            </div>
+          </div>
+        </div>
 
         <div class="banner banner-warn dl-keybanner" id="dl-keybanner" hidden role="status"><svg class="i"><use href="#i-key"/></svg><span id="dl-keybanner-text">Add your Nexus Mods API key in Settings before downloading.</span><button class="btn btn-sm" data-goto="settings" data-sec="nexus">Open Settings</button></div>
         <div class="dl-add">
@@ -1415,5 +1462,6 @@
   <script src="perfpage.js"></script>
   <script src="groupspage.js"></script>
   <script src="placefiles.js"></script>
+  <script src="storagepage.js"></script>
 </body>
 </html>

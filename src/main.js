@@ -900,6 +900,34 @@ async function boot() {
     return r.canceled || !r.filePaths[0] ? null : themes.putAssetFile(kind, r.filePaths[0]);
   });
   handle('themes:clearImage', kind => { if (['background', 'particle'].includes(kind)) themes.clearAssets(kind); return true; });
+  // Freeing space, and getting mods back (core/putAway.js, core/getBack.js, core/setupFile.js).
+  handle('storage:view', () => manager.putAway.storage());
+  const freeOpts = o => ({ deleteLocal: o?.deleteLocal === true, keep: (o?.keep || []).map(String) });
+  handle('storage:removeDownloads', (ids, opts) => manager.putAway.removeDownloads(ids.map(String), freeOpts(opts)));
+  handle('storage:putAway', (ids, opts) => manager.putAway.putAway(ids.map(String), freeOpts(opts)));
+  handle('storage:check', (ids, opts) => manager.getBack.check(ids.map(String), { site: opts?.site === true }));
+  handle('storage:same', (id, file) => manager.getBack.same(id, file));
+  handle('storage:getBack', choices => manager.getBack.start(choices));
+  handle('setup:save', async () => {
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Save your setup', defaultPath: path.join(app.getPath('documents'), `Cyberpunk mod setup ${new Date().toISOString().slice(0, 10)}.json`),
+      filters: [{ name: 'Setup file', extensions: ['json'] }],
+    });
+    if (r.canceled || !r.filePath) return null;
+    // Written beside it first: a full disk never damages the setup file that is there.
+    const tmp = `${r.filePath}.tmp`;
+    try { fs.writeFileSync(tmp, JSON.stringify(manager.setupFile.build(), null, 2)); fs.renameSync(tmp, r.filePath); } catch (err) { fs.rmSync(tmp, { force: true }); throw err; }
+    logger.success(`Setup saved to ${r.filePath}`);
+    return r.filePath;
+  });
+  handle('setup:open', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Open a setup file', properties: ['openFile'], filters: [{ name: 'Setup file', extensions: ['json'] }] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    if (fs.statSync(r.filePaths[0]).size > 50 * 1024 * 1024) throw new Error('This file is too large to be a setup file.');
+    let doc;
+    try { doc = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8').replace(/^\uFEFF/, '')); } catch { throw new Error('This is not a setup file from this app.'); }
+    return manager.setupFile.open(doc);
+  });
   handle('export:json', async () => {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
     const r = await dialog.showSaveDialog(win, {

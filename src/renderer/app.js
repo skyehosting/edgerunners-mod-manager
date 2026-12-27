@@ -441,6 +441,8 @@ function rowKeys(ev, sel, id, open, repaint) {
 // ---------------------------------------------------------------- mods page
 
 /** This app's mods and Vortex's, in one list. Vortex rows have ids starting with "vx:". */
+const awayMods = () => state.snap?.away || []; // the mods put away (storagepage.js shows them)
+const afterModRows = []; // rows other scripts add under the Mods list (filled as they load)
 function allMods() {
   const vx = (state.snap.vortex?.mods || []).map(v => ({ ...v, priority: '', warnings: [], vortex: true }));
   return [...state.snap.mods, ...vx];
@@ -567,6 +569,7 @@ const MOD_FILTERS = [
   ['conflicts', 'With file conflicts', m => !!state.snap.conflicts[m.id]],
   ['repair', 'Needing repair', m => !!m.health],
   ['vortex', 'In Vortex', m => !!m.vortex],
+  ['away', 'Put away', () => false], // (not installed: storagepage.js lists them)
 ];
 const modFilterTest = f => (MOD_FILTERS.find(x => x[0] === f) || MOD_FILTERS[0])[2];
 
@@ -583,8 +586,8 @@ function passesModFilters(m, byCat, byShow = true) {
 function renderModFilter() {
   const rows = groupedMods().filter(m => passesModFilters(m, true, false));
   // Repair and Vortex only when they have something (or are the choice now); the rest always.
-  const opts = MOD_FILTERS.map(([value, label, test]) => [value, label, rows.filter(test).length])
-    .filter(([value, , n]) => n || !['repair', 'vortex'].includes(value) || value === state.modFilter)
+  const opts = MOD_FILTERS.map(([value, label, test]) => [value, label, value === 'away' ? awayMods().filter(a => a.installed && passesModFilters(a, true, false)).length : rows.filter(test).length])
+    .filter(([value, , n]) => n || !['repair', 'vortex', 'away'].includes(value) || value === state.modFilter)
     .map(([value, label, n]) => [value, `${label} (${n})`]);
   const sel = $('#mods-filter');
   sel.classList.toggle('is-set', state.modFilter !== 'all');
@@ -655,7 +658,8 @@ function modContextMenu(m, x, y) {
     m.modio?.url ? item('external', 'Open on mod.io', () => api.openModioPage(m.modio.url)) : null,
     item('file-code', 'Show files', () => openConfigFor(m.vortex ? `vx:${m.vortexId}` : `app:${m.id}`)),
     m.vortex ? null : sep(),
-    m.vortex ? item('download', 'Move to this app', () => moveFromVortex([m.id])) : item('minus-circle', 'Uninstall', () => modAction('uninstall', [m.id]), { danger: true }));
+    m.vortex ? item('download', 'Move to this app', () => moveFromVortex([m.id])) : item('inbox', 'Free up space…', () => modAction('free', [m.id])),
+    m.vortex ? null : item('minus-circle', 'Uninstall', () => modAction('uninstall', [m.id]), { danger: true }));
   document.body.append(menu);
   // At the pointer, kept inside the window.
   menu.style.left = `${Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`;
@@ -684,7 +688,7 @@ function paintModSelection() {
   paintSelection($('#mods-table tbody'), state.modSel, $('#mods-all'), shownMods().map(m => m.id), $('#mods-bulk'), $('#mods-sel-count'), $('#mods-toolbar'));
   const picked = [...state.modSel].map(id => allMods().find(m => m.id === id)).filter(Boolean);
   const onlyVx = picked.length > 0 && picked.every(m => m.vortex);
-  for (const act of ['reinstall', 'uninstall', 'delete']) $(`#mods-bulk [data-act="${act}"]`).hidden = onlyVx;
+  for (const act of ['reinstall', 'free', 'uninstall', 'delete']) $(`#mods-bulk [data-act="${act}"]`).hidden = onlyVx;
   $('#mods-bulk-update').hidden = !picked.some(m => updateIdFor(m.id));
   $('#mods-bulk-repair').hidden = !picked.some(m => m.health);
   const anyOff = picked.some(m => !m.enabled);
@@ -1163,9 +1167,11 @@ function renderMods() {
   markInspected();
   // Empty states: nothing installed vs nothing matching. Every category collapsed is neither: the
   // category rows stay, with nothing laid over them, so a click on the arrow opens one again.
-  $('#mods-empty').hidden = matched > 0;
-  $('#mods-card').classList.toggle('is-empty', matched === 0);
-  $('#page-mods').classList.toggle('no-items', all.length === 0);
+  const awayRows = afterModRows.flatMap(rows => rows());
+  tbody.append(...awayRows);
+  $('#mods-empty').hidden = matched > 0 || awayRows.length > 0;
+  $('#mods-card').classList.toggle('is-empty', matched === 0 && !awayRows.length);
+  $('#page-mods').classList.toggle('no-items', all.length === 0 && !awayMods().length);
   if (!all.length) {
     $('#mods-empty-title').textContent = 'No mods installed';
     $('#mods-empty-text').textContent = 'Download mods from Nexus, or install an archive you already have.';
@@ -1208,6 +1214,8 @@ function renderMods() {
     }, `${plural(gm.length, 'mod')} in the game's Mods menu`));
   }
   const link = (text, f, cls = '') => h('button', { class: `link-btn quiet ${cls}`, onclick: () => setModFilter(f) }, text);
+  const putAway = awayMods().filter(a => a.installed).length;
+  if (putAway) sub.append(' · ', link(`${putAway} put away`, 'away'));
   if (broken) sub.append(' · ', link(`${plural(broken, 'mod')} need${broken === 1 ? 's' : ''} repair`, 'repair', 'warn'));
   if (conflicts) sub.append(' · ', link(`${plural(conflicts, 'mod')} with file conflicts`, 'conflicts'));
   if (updates.length) sub.append(' · ', link(`${plural(updates.length, 'update')} available`, 'updates'));
@@ -1415,8 +1423,14 @@ async function modAction(act, ids) {
     }
     case 'repair': return run(api.repair(ids), `Repaired ${what}`);
     case 'reinstall':
-      if (await confirmBox('Reinstall mods', `Reinstall ${what} from the downloaded archives? Mods with an installer will ask for their options again.`, 'Reinstall')) return run(api.reinstall(ids));
+      if (await confirmBox('Reinstall mods', `Reinstall ${what} from the downloaded archives? A removed download is downloaded again first. Mods with an installer will ask for their options again.`, 'Reinstall')) {
+        const r = await run(api.reinstall(ids));
+        const failed = (r || []).find(x => x.error);
+        if (failed) toast(failed.error, 'error');
+        return r;
+      }
       return null;
+    case 'free': return freeUpSpace(ids);
     case 'uninstall':
       if (await confirmBox('Uninstall mods', `Uninstall ${what}? Their files leave the game folder. The downloaded archives stay in your library.`, 'Uninstall', true)) {
         await run(api.uninstall(ids), `Uninstalled ${what}`);
@@ -2139,7 +2153,8 @@ function renderDownloads() {
         h('td', { class: 'actions' }, action));
     }
     const d = r.d;
-    const status = !d.exists ? h('span', { class: 'status status-err', title: 'The archive is no longer on disk' }, 'Missing')
+    const status = !d.exists && d.removed ? h('span', { class: 'status', title: 'You removed the download to free space; the mod stays installed' }, 'Removed')
+      : !d.exists ? h('span', { class: 'status status-err', title: 'The archive is no longer on disk' }, 'Missing')
       : d.installed ? h('span', { class: 'status status-ok' }, 'Installed') : h('span', { class: 'status' }, 'Not installed');
     const sub = [d.modName !== d.name ? d.modName : '', d.dependencyOf ? `required by ${d.dependencyOf}` : '', d.fileName].filter(Boolean).join(' · ');
     return h('tr', {

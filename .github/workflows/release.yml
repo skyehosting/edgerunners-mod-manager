@@ -97,7 +97,7 @@ jobs:
 
       # The whole suite ran on Windows above; here the Linux parts.
       - name: Test (Linux)
-        run: node --require ./test/setup.cjs --test test/linux-*.test.js test/host-env.test.js test/game-reinstall.test.js
+        run: node --require ./test/setup.cjs --test test/linux-*.test.js test/host-env.test.js test/game-reinstall.test.js test/put-away.test.js
 
       - name: Check for keys in the source
         run: node tools/check-secrets.js

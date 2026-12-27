@@ -3242,6 +3242,42 @@ body.aip { height: 100vh; display: flex; flex-direction: column; overflow: hidde
 .sv-tr .sv-mini { width: 5rem; }
 .sv-tr .sv-acts .btn-ghost-danger { border: 1px solid var(--line); }
 
+/* ================================================================== Storage (the Downloads page's second view) */
+#page-downloads.is-storage > :not(.page-head):not(#storage-view), #page-downloads.is-storage #dl-sub { display: none; }
+#page-downloads.is-storage > #storage-view { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.st > * { flex: none; }
+.st > .table-card { flex: 1 0 calc(var(--th-h) + 4 * var(--row-h)); }
+.st-sum { margin-bottom: var(--sp-3); padding: var(--sp-3) var(--sp-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); }
+.st-sum-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
+.st-sum-head h2 { margin: 0; color: var(--text); font-size: var(--fs-md); letter-spacing: 0; text-transform: none; }
+.st-sum-acts { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-left: auto; }
+.st-bar { display: flex; height: 0.6rem; margin: var(--sp-3) 0 var(--sp-2); overflow: hidden; border-radius: var(--r-sm); background: var(--seg-on); }
+#st-bar-dl, .st-key .is-dl::before { background: var(--accent); }
+#st-bar-in, .st-key .is-in::before { background: var(--info); }
+.st-key { display: flex; flex-wrap: wrap; gap: var(--sp-4); color: var(--text-2); font-size: var(--fs-sm); }
+.st-key span::before { content: ""; display: inline-block; width: 0.65rem; aspect-ratio: 1; margin-right: 0.4rem; border-radius: 0.15rem; }
+.grid col.w-back { width: 9.5rem; }
+.st-only { color: var(--warn-text); }
+.grid tr.is-away .name, .grid tr.away-row .name, .grid tr.away-row .ver-text { color: var(--muted); }
+.grid tr.away-row:hover td { background: var(--hover); }
+.away-head .sec-head { padding-left: var(--sp-3); }
+.st-opt { display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-2) 0; cursor: pointer; }
+.st-opt:has(input:disabled) { opacity: 0.55; cursor: default; }
+.st-opt input { flex: none; margin-top: 0.2rem; }
+.st-opt b { color: var(--text); }
+.st-frees { font-variant-numeric: tabular-nums; }
+.st-note { display: block; color: var(--muted); font-size: var(--fs-sm); }
+.st-own { margin: var(--sp-3) 0 0; }
+.st-own .st-gone { display: block; }
+.st-own .check { margin-top: var(--sp-2); }
+.st-miss { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: var(--sp-2) var(--sp-5); padding: var(--sp-3) 0; border-top: 1px solid var(--line); }
+.st-miss:first-child { border-top: 0; }
+.st-miss-who { min-width: 0; padding-top: var(--sp-2); overflow-wrap: anywhere; }
+.st-miss-who b { color: var(--text); }
+.st-choices .st-opt { padding: 0.3rem 0; }
+.st-files { width: 100%; margin: 0 0 var(--sp-2); }
+.st-files[hidden] { display: none; }
+
 /* ================================================================== Group Mods (the Mods page's second view)
    The chosen design (Group Mods 1): a rail of your groups and their lists, the chosen list beside it. */
 .title-row { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }

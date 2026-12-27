@@ -70,7 +70,7 @@ class Downloader extends EventEmitter {
       const same = spec.source ? j.key === spec.key : !j.source && j.fileId === spec.fileId;
       if (same && ['queued', 'downloading', 'waiting'].includes(j.status)) {
         // Already coming: make sure it also lands where this request wants it.
-        for (const k of ['fomodChoices', 'replaces', 'dependencyOf']) if (spec[k] && !j[k]) j[k] = spec[k];
+        for (const k of ['fomodChoices', 'replaces', 'dependencyOf', 'getBack']) if (spec[k] && !j[k]) j[k] = spec[k];
         if (spec.forProfiles?.length) j.forProfiles = [...new Set([...(j.forProfiles || []), ...spec.forProfiles])];
         return j;
       }
@@ -186,6 +186,7 @@ class Downloader extends EventEmitter {
         if (fatal || job.attempts >= MAX_ATTEMPTS) {
           job.status = 'error';
           job.error = err.message;
+          job.errorStatus = err.status || 0;
           job.speed = 0;
           this.emit('update', publicJob(job));
           this.log.error(`Download failed: ${job.fileName} (${job.modName})`, err.message);

@@ -15,6 +15,10 @@ const { Installer, isSafeRel } = require('./installer');
 const { Deployer } = require('./deployer');
 const { isGameDir, gameWindowsFolders } = require('./gameFinder');
 const { GameReset } = require('./gameReset');
+const { PutAway } = require('./putAway');
+const { GetBack } = require('./getBack');
+const { SetupFile } = require('./setupFile');
+const { removeEmptyParents } = require('./layoutDirs');
 const { caseResolver } = require('./fileCase');
 const { sanitizeName, describeType } = require('./layout');
 const placement = require('./placement');
@@ -252,6 +256,11 @@ class ModManager extends EventEmitter {
 
     this.downloader.on('update', job => this.emit('job', job));
     this.downloader.on('done', job => this.onDownloaded(job));
+    // Freeing space: mods put away, and got back later.
+    this.putAway = new PutAway(this);
+    this.getBack = new GetBack(this);
+    this.putAway.recover();
+    this.setupFile = new SetupFile(this, { validChoices, validOrder, cleanSectionName });
     fs.rmSync(settings.tempDir, { recursive: true, force: true });
   }
 
@@ -340,6 +349,7 @@ class ModManager extends EventEmitter {
       conflicts,
       game: { path: game, valid: isGameDir(game) },
       gameReset: this.gameReset,
+      away: this.putAway.view(),
       rate: this.nexus.rate,
       pendingFomod: [...this.pendingFomod.keys()],
       updates: this.data.updates || {},
@@ -1117,6 +1127,15 @@ class ModManager extends EventEmitter {
       };
       this.library.save();
     }).then(() => {
+      // Got back: installed as it was, or only downloaded when it was not installed.
+      const away = job.getBack && this.putAway.record(job.getBack);
+      if (away) {
+        if (away.installed || job.forProfiles?.length) return this.install([job.key], { getBack: job.getBack, forProfiles: job.forProfiles || [], fomodChoices: job.fomodChoices ? { [job.key]: job.fomodChoices } : null });
+        this.putAway.drop(job.getBack);
+        this.library.save();
+        this.emit('changed');
+        return null;
+      }
       // An update always installs, taking the old version's place.
       if (job.replaces) return this.install([job.key], { auto: true, replaces: job.replaces, forProfiles: job.forProfiles || [] });
       // Part of one or more imported profiles: always install, into each of them.
@@ -1170,7 +1189,7 @@ class ModManager extends EventEmitter {
   // ---------------------------------------------------------------- installing
 
   /** Install downloaded archives. FOMOD archives pause for the wizard (a 'fomod' event). */
-  install(keys, { auto = false, forceEnable = false, replaces = '', forProfiles = [], fomodChoices = null } = {}) {
+  install(keys, { auto = false, forceEnable = false, replaces = '', forProfiles = [], fomodChoices = null, getBack = '' } = {}) {
     return this.op(async () => {
       const results = [];
       for (const key of keys) {
@@ -1178,7 +1197,7 @@ class ModManager extends EventEmitter {
         if (!rec) continue;
         try {
           const choices = fomodChoices && typeof fomodChoices === 'object' && !Array.isArray(fomodChoices) ? (fomodChoices[key] || null) : null;
-          results.push(await this.installOne(rec, { auto: auto || forceEnable, forceEnable, replaces, forProfiles, fomodChoices: choices }));
+          results.push(await this.installOne(rec, { auto: auto || forceEnable, forceEnable, replaces, forProfiles, fomodChoices: choices, getBack }));
         } catch (err) {
           this.log.error(`Install failed: ${rec.name}`, err);
           results.push({ key, error: err.message });
@@ -1193,8 +1212,20 @@ class ModManager extends EventEmitter {
     if (!fs.existsSync(rec.path)) throw new Error(`Archive is missing: ${rec.path}`);
     this.log.info(`Installing ${rec.name}…`);
     const session = await this.installer.prepare(rec.path);
+    const away = this.putAway.forInstall(opts.getBack, rec.key);
+    const same = !!away && this.putAway.sameFile(away, rec);
     if (session.fomod) {
       const states = this.installer.fileStates(session, this.settings.get('gamePath'));
+      // The same file as before it was put away: the choices made then, without asking again.
+      if (same && away.fomodChoices) {
+        try {
+          const done = this.finishInstall(rec, session, away.fomodChoices, states, opts);
+          this.installer.release(session.token);
+          return done;
+        } catch (err) {
+          this.log.warn(`${rec.name}: its installer choices could not be used again; choose them in the wizard`, err.message);
+        }
+      }
       const imageBase = pathToFileURL(path.join(session.extractDir, session.fomod.basePath || '.') + path.sep).href;
       this.pendingFomod.set(session.token, { session, rec, opts, states });
       this.log.info(`${rec.name} has a FOMOD installer; choose its options in the wizard.`);
@@ -1212,6 +1243,10 @@ class ModManager extends EventEmitter {
     // Nothing the layout rules know: the files are placed by hand in the Place files window.
     if (!plan.mappings.length && session.files.length && session.files.length <= placement.MAX_FILES) {
       try {
+        if (same && away.placed) {
+          const done = this.placeAgain(rec, session, opts, away.placed);
+          if (done) return done;
+        }
         return this.askPlacement(rec, session, opts);
       } catch (err) {
         this.pendingPlace.delete(session.token);
@@ -1231,7 +1266,7 @@ class ModManager extends EventEmitter {
   /** Open the Place files window for an install (a 'place' event); the install waits for it. */
   askPlacement(rec, session, opts) {
     // Placed by hand before (a reinstall, or the version this one updates): the same places again.
-    const before = this.data.mods[rec.key]?.placed || (opts.replaces && this.data.mods[opts.replaces]?.placed) || [];
+    const before = this.data.mods[rec.key]?.placed || (opts.replaces && this.data.mods[opts.replaces]?.placed) || this.putAway.forInstall(opts.getBack, rec.key)?.placed || [];
     const have = new Set(session.files);
     const preset = {};
     for (const pair of Array.isArray(before) ? before : []) {
@@ -1281,6 +1316,17 @@ class ModManager extends EventEmitter {
     const dir = placement.cleanDir(rel);
     for (const f of r.files) if (f.owner && !owner(dir ? `${dir}/${f.name}` : f.name)) f.owner = ''; // changed by hand since
     return r;
+  }
+
+  /** Put a got-back mod's files where they were placed by hand before; null when that no longer works out. */
+  placeAgain(rec, session, opts, placed) {
+    const game = this.gameDir();
+    const r = placement.checkPlacement({ pairs: placed.map(([src, dest]) => ({ src, dest })), files: session.files, gameDir: isGameDir(game) ? game : '', ownerOf: this.placeOwnerOf(game) });
+    if (r.problems.length || r.mappings.length !== placed.length) return null;
+    const plan = { type: describeType(r.mappings.map(m => m.dest)), mappings: r.mappings, skipped: [], warnings: [], notes: ['Its files were placed by hand.'], placed: true };
+    const done = this.finishInstall(rec, session, null, null, opts, plan);
+    this.installer.release(session.token);
+    return done;
   }
 
   /** The window's places checked as Apply would check them: problems, and files other mods have there. */
@@ -1354,7 +1400,7 @@ class ModManager extends EventEmitter {
     this.emit('changed');
   }
 
-  finishInstall(rec, session, selections, states, { auto = false, forceEnable = false, replaces = '', forProfiles = [] } = {}, given = null) {
+  finishInstall(rec, session, selections, states, { auto = false, forceEnable = false, replaces = '', forProfiles = [], getBack = '' } = {}, given = null) {
     const plan = given || this.installer.plan(session, rec.modName, selections, states);
     if (!plan.mappings.length) {
       throw new Error(`Nothing in ${rec.fileName} looks like a Cyberpunk 2077 mod (${session.files.length} files, none in a known place).`);
@@ -1382,7 +1428,10 @@ class ModManager extends EventEmitter {
       ...(rec.source === 'modio' && rec.modio ? { source: 'modio', modio: rec.modio } : {}),
     };
     this.data.mods[id] = mod;
-    this.library.save();
+    // Got back: its record fills in the rest first, and one save has both.
+    const away = old ? null : this.putAway.forInstall(getBack, id);
+    if (old && !prev) this.putAway.settle(id);
+    if (!away) this.library.save();
     if (prev) {
       // Swap old for new in one deployment, so the game never sees both or neither.
       mod.enabled = prev.enabled || wasOn;
@@ -1399,15 +1448,30 @@ class ModManager extends EventEmitter {
         p.enabled = p.enabled.map(x => (x === prev.id ? id : x));
         if (p.priorities && prev.id in p.priorities) { p.priorities[id] = p.priorities[prev.id]; delete p.priorities[prev.id]; }
       }
+      // This very file was put away as well: where it was on, and its settings, come with it.
+      const own = this.putAway.record(id);
+      if (own) this.putAway.restoreTo(mod, own, rec, { more: true });
       // An update an import was also waiting for joins that import's profiles too.
       const act = this.joinProfiles(mod, forProfiles);
       if (act) { mod.enabled = true; this.applyProfilePriorities(act); }
       this.deploy();
+      this.putAway.tidy();
       fs.rmSync(path.join(this.settings.stagingDir, prev.id), { recursive: true, force: true });
       this.log.success(`Updated ${rec.modName}: ${prev.version || prev.name} → ${rec.version || rec.name}`);
       return { key: rec.key, id, type: plan.type, updated: prev.id };
     }
     this.log.success(`Installed ${rec.name} as ${plan.type} (${files.length} files${plan.skipped.length ? `, ${plan.skipped.length} skipped` : ''})`);
+    if (away) {
+      this.putAway.restoreTo(mod, away, rec);
+      // Another version, put away too, whose place this file takes.
+      const other = getBack && getBack !== id ? this.putAway.record(getBack) : null;
+      if (other) this.putAway.restoreTo(mod, other, rec, { more: true });
+      if (forceEnable) mod.enabled = true;
+      if (this.joinProfiles(mod, forProfiles)) mod.enabled = true; // an import into the active profile wants it on
+      if (mod.enabled) this.applyProfilePriorities(this.data.profiles.list[this.data.profiles.active]);
+      this.putAway.deployBack();
+      return { key: rec.key, id, type: plan.type, gotBack: true };
+    }
     if (forProfiles.length) {
       // An imported profile's mod: it belongs to each profile waiting for it, in that sender's order.
       const act = this.joinProfiles(mod, forProfiles);
@@ -1458,7 +1522,10 @@ class ModManager extends EventEmitter {
    */
   verifyDeployment() {
     const before = this.gameDir();
-    const reset = this.reset.look(this.settings.get('gamePath'));
+    let reset = this.reset.look(this.settings.get('gamePath'));
+    // (A mod put away since is not one to put back.)
+    if (reset) reset = { ...reset, ids: reset.ids.filter(id => this.data.mods[id]) };
+    if (!reset?.ids.length) reset = null;
     let changed = JSON.stringify(reset) !== JSON.stringify(this.gameReset);
     if (changed && reset) this.log.warn(`${plural(reset.ids.length, 'enabled mod')} ${reset.ids.length === 1 ? 'is' : 'are'} not in the game folder any more${reset.from ? `: they were in ${reset.from}, which is not there now` : reset.newGame ? ': the game was installed again or updated' : ''}. The Mods page offers to put ${reset.ids.length === 1 ? 'it' : 'them'} back.`);
     this.gameReset = reset;
@@ -1668,7 +1735,7 @@ class ModManager extends EventEmitter {
   vortexAdoptPreview(ids = 'all') {
     const data = this.vortex.read();
     const adopted = this.data.vortexAdopted || {};
-    const mods = (data.mods || []).filter(m => !adopted[m.vortexId] && (ids === 'all' || ids.includes(m.id)));
+    const mods = (ids === 'all' ? this.vortexPending(data) : data.mods || []).filter(m => !adopted[m.vortexId] && (ids === 'all' || ids.includes(m.id)));
     const own = new Set(Object.values(this.data.mods).map(m => String(m.fileId)).filter(x => x !== '0'));
     return {
       mods: mods.length,
@@ -1697,7 +1764,7 @@ class ModManager extends EventEmitter {
     if (!isGameDir(game)) throw new Error('Set the Cyberpunk 2077 folder in Settings first.');
     this.data.vortexAdopted ||= {};
     const adopted = this.data.vortexAdopted;
-    let mods = (data.mods || []).filter(m => !adopted[m.vortexId] && (ids === 'all' || ids.includes(m.id)));
+    let mods = (ids === 'all' ? this.vortexPending(data) : data.mods || []).filter(m => !adopted[m.vortexId] && (ids === 'all' || ids.includes(m.id)));
     if (!mods.length) return { adopted: [] };
     const manifestFile = this.vortex.deploymentFile();
     let manifest = { files: [] };
@@ -1792,6 +1859,9 @@ class ModManager extends EventEmitter {
         }
       }
       this.adoptFailed = failed;
+      // Chosen by hand though put away here: the mod is back, from Vortex.
+      const back = new Set(out.flatMap(o => [o.id, ...Object.values(this.putAway.records).filter(r => r.vortex?.includes(o.vortexId)).map(r => r.id)]));
+      for (const x of back) this.putAway.settle(x);
       this.library.save();
       // 3. This app places their files (the enabled ones) where Vortex's were.
       this.deploy();
@@ -2116,7 +2186,8 @@ class ModManager extends EventEmitter {
   /** Vortex mods this app has not taken over yet. */
   vortexPending(d = this.vortex.read()) {
     const adopted = this.data.vortexAdopted || {};
-    return (d.mods || []).filter(m => !adopted[m.vortexId]);
+    const away = this.putAway.vortexIds();
+    return (d.mods || []).filter(m => !adopted[m.vortexId] && !away.has(m.vortexId));
   }
 
   /**
@@ -2186,7 +2257,7 @@ class ModManager extends EventEmitter {
    * many were found.
    */
   async resolveNexusFiles(mods) {
-    const todo = mods.filter(m => Number(m.modId) > 0 && !(Number(m.fileId) > 0) && m.version && !m.nexusFileChecked);
+    const todo = mods.filter(m => Number(m.modId) > 0 && m.version && (Number(m.fileId) > 0 ? m.nexusFileChecked && m.nexusFileExact === undefined : !m.nexusFileChecked));
     if (!todo.length || !this.settings.apiKey) return 0;
     const groups = new Map();
     for (const m of todo) groups.set(`${m.game || 'cyberpunk2077'}/${m.modId}`, [...(groups.get(`${m.game || 'cyberpunk2077'}/${m.modId}`) || []), m]);
@@ -2200,7 +2271,10 @@ class ModManager extends EventEmitter {
           for (const m of list) {
             const f = matchNexusFile(res.files || [], m);
             m.nexusFileChecked = Date.now(); // matched or not: not asked again
-            if (f) { m.fileId = Number(f.file_id); found++; }
+            // The very same file only when the sizes agree to the byte (freeing space must know that).
+            const size = this.data.downloads[m.key]?.size;
+            if (f && !(Number(m.fileId) > 0)) { m.fileId = Number(f.file_id); found++; }
+            m.nexusFileExact = !!f && Number(m.fileId) === Number(f.file_id) && size > 0 && size === Number(f.size_in_bytes);
           }
         } catch (err) {
           this.log.warn(`Could not look up the Nexus file of ${list[0].name}`, err.message);
@@ -2284,6 +2358,7 @@ class ModManager extends EventEmitter {
       const id = crypto.randomBytes(5).toString('hex');
       const enabled = copyCurrent ? Object.values(this.data.mods).filter(m => m.enabled).map(m => m.id) : [];
       this.data.profiles.list[id] = { id, name: clean, enabled, created: Date.now() };
+      if (copyCurrent) for (const r of Object.values(this.putAway.records)) { const was = r.profiles?.[this.data.profiles.active]; if (was) r.profiles[id] = { ...was }; }
       this.library.save();
       this.log.success(`Created profile "${clean}"`);
       return id;
@@ -3855,13 +3930,18 @@ class ModManager extends EventEmitter {
     return this.op(async () => this.uninstallNow(ids));
   }
 
-  uninstallNow(ids) {
+  /** errors: collects the folders that could not be deleted, instead of stopping there. offline: there is no game folder now; what is still recorded as placed there goes at the next deployment. */
+  uninstallNow(ids, { offline = false, errors = null } = {}) {
     const mods = ids.map(id => this.data.mods[id]).filter(Boolean);
     for (const m of mods) m.enabled = false;
-    const res = this.deploy();
+    if (offline) this.syncActiveProfile();
+    const res = offline ? null : this.deploy();
     const stuck = res?.errors?.length ? ` (${plural(res.errors.length, 'file')} could not be taken out of the game: is it running? They go on the next change.)` : '';
     for (const m of mods) {
-      fs.rmSync(path.join(this.settings.stagingDir, m.id), { recursive: true, force: true });
+      try { fs.rmSync(path.join(this.settings.stagingDir, m.id), { recursive: true, force: true }); } catch (err) {
+        if (!errors) throw err;
+        errors.push(`${m.name}: some of its files are in use and are still on the disk (${err.message})`);
+      }
       delete this.data.mods[m.id];
       // A mod moved from Vortex: Vortex lists its own copy again.
       for (const [vid, own] of Object.entries(this.data.vortexAdopted || {})) if (own === m.id) delete this.data.vortexAdopted[vid];
@@ -3889,9 +3969,20 @@ class ModManager extends EventEmitter {
     });
   }
 
-  reinstall(ids) {
-    const keys = ids.map(id => this.data.mods[id]?.key).filter(Boolean);
-    return this.install(keys);
+  async reinstall(ids) {
+    const mods = ids.map(id => this.data.mods[id]).filter(Boolean);
+    const here = m => fs.existsSync(this.data.downloads[m.key]?.path || '');
+    const out = await this.install(mods.filter(here).map(m => m.key));
+    // Its download was removed to free space: the same file is downloaded again first.
+    const { items } = await this.getBack.check(mods.filter(m => !here(m)).map(m => m.id));
+    const back = await this.getBack.start(items.filter(i => i.state === 'exact').map(i => ({ id: i.id, action: 'exact' })));
+    out.push(...back.errors.map(error => ({ error })));
+    for (const i of items.filter(x => x.state !== 'exact')) {
+      const error = i.state === 'local' ? 'Its download is gone, and it came from a file on this PC. Install it from that file again.' : `${i.reason} The mod stays installed as it is.`;
+      this.log.error(`Could not reinstall ${i.name}`, error);
+      out.push({ key: i.id, error });
+    }
+    return out;
   }
 
   redeploy() {
@@ -3991,18 +4082,6 @@ function foundInGame(gameDir, req) {
     if (hit) return `${rel}/${hit}`;
   }
   return '';
-}
-
-function removeEmptyParents(dir, stopAt) {
-  const stop = path.resolve(stopAt);
-  let cur = path.resolve(dir);
-  while (cur.startsWith(stop) && cur !== stop) {
-    try {
-      if (fs.readdirSync(cur).length) return;
-      fs.rmdirSync(cur);
-    } catch { return; }
-    cur = path.dirname(cur);
-  }
 }
 
 module.exports = { ModManager, pickMainFiles, foundInGame, matchNexusFile, sevenZip };
